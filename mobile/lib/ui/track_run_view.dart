@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../data/catalog.dart';
+import 'car_viewer.dart';
 
 /// Trazado cerrado del circuito, vista desde arriba. Es la misma curva que
 /// genera `tools/blender/make_assets.py` (`track_points`), en coordenadas del
@@ -42,7 +43,15 @@ Offset pointAlong(List<Offset> outline, double progress) {
   return outline.first;
 }
 
-/// Pista grande con un punto rojo (el auto) que la recorre según [progress].
+// Cámara fija sobre la maqueta: mira hacia abajo, al centro de la pista.
+// Alto de la superficie de la pista en el modelo (BASE_TOP + 0.015 en el script).
+const double _roadHeight = 0.215;
+const double _cameraDistance =
+    11.0; // metros del modelo, desde la cámara al centro
+const double _fovDegrees = 30;
+
+/// Circuito en 3D visto desde arriba (la maqueta de siempre, sin poder moverla),
+/// con la línea de meta a cuadros y un punto rojo (el auto) que lo recorre.
 class TrackRunView extends StatelessWidget {
   const TrackRunView({super.key, required this.track, required this.progress});
 
@@ -51,90 +60,101 @@ class TrackRunView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: ColoredBox(
         color: const Color(0xFF14161A),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Semantics(
-        label: 'Mapa de ${track.name} con el auto en pista',
-        child: CustomPaint(
-          painter: _TrackPainter(trackOutline(track), progress),
-          child: const SizedBox.expand(),
+        child: Semantics(
+          label: 'Mapa de ${track.name} con el auto en pista',
+          child: ModelView(
+            src: track.modelAsset,
+            alt: track.name,
+            interactive: false,
+            autoRotate: false,
+            cameraOrbit: '0deg 0deg ${_cameraDistance}m',
+            cameraTarget: '0m ${_roadHeight}m 0m',
+            fieldOfView: '${_fovDegrees}deg',
+            fallback: Center(child: Icon(Icons.route, size: 48)),
+            overlay: CustomPaint(
+              painter: _RunPainter(trackOutline(track), progress),
+              child: const SizedBox.expand(),
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-class _TrackPainter extends CustomPainter {
-  _TrackPainter(this.outline, this.progress);
+class _RunPainter extends CustomPainter {
+  _RunPainter(this.outline, this.progress);
 
   final List<Offset> outline;
   final double progress;
 
+  static const double roadWidth = 0.5; // igual que en la maqueta
+
   @override
   void paint(Canvas canvas, Size size) {
-    // Ajusta el trazado al lienzo dejando margen, y voltea y (en pantalla crece hacia abajo).
-    final minX = outline.map((p) => p.dx).reduce(math.min);
-    final maxX = outline.map((p) => p.dx).reduce(math.max);
-    final minY = outline.map((p) => p.dy).reduce(math.min);
-    final maxY = outline.map((p) => p.dy).reduce(math.max);
-    const margin = 28.0;
-    final scale = math.min(
-      (size.width - 2 * margin) / (maxX - minX),
-      (size.height - 2 * margin) / (maxY - minY),
-    );
-    final cx = (minX + maxX) / 2;
-    final cy = (minY + maxY) / 2;
-    Offset toScreen(Offset p) => Offset(
-      size.width / 2 + (p.dx - cx) * scale,
-      size.height / 2 - (p.dy - cy) * scale,
-    );
+    // Proyección de la cámara fija: píxeles por unidad del modelo.
+    final unit =
+        (size.height / 2) /
+        (_cameraDistance * math.tan(_fovDegrees * math.pi / 360));
+    Offset toScreen(Offset p) =>
+        Offset(size.width / 2 + p.dx * unit, size.height / 2 - p.dy * unit);
 
-    final path = Path()
-      ..moveTo(toScreen(outline.first).dx, toScreen(outline.first).dy);
-    for (final p in outline.skip(1)) {
-      final s = toScreen(p);
-      path.lineTo(s.dx, s.dy);
-    }
-    path.close();
+    _checkeredLine(canvas, toScreen, unit);
 
-    final width = 0.5 * scale; // mismo ancho relativo que la maqueta
-    canvas.drawPath(
-      path,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = width + 6
-        ..strokeJoin = StrokeJoin.round
-        ..color = Colors.white24,
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = width
-        ..strokeJoin = StrokeJoin.round
-        ..color = const Color(0xFF2B2F36),
-    );
-
-    // Línea de meta en el primer punto.
-    final start = toScreen(outline.first);
-    canvas.drawCircle(start, width * 0.35, Paint()..color = Colors.white);
-
-    // El auto.
     final car = toScreen(pointAlong(outline, progress));
     canvas.drawCircle(
       car,
       14,
       Paint()
-        ..color = Colors.redAccent.withValues(alpha: 0.35)
+        ..color = Colors.redAccent.withValues(alpha: 0.4)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
     );
     canvas.drawCircle(car, 8, Paint()..color = const Color(0xFFE81414));
+    canvas.drawCircle(
+      car,
+      8,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = Colors.white,
+    );
+  }
+
+  /// Línea de meta a cuadros, cruzando la pista en el punto de salida.
+  void _checkeredLine(
+    Canvas canvas,
+    Offset Function(Offset) toScreen,
+    double unit,
+  ) {
+    final a = toScreen(outline[0]);
+    final b = toScreen(outline[1]);
+    final angle = math.atan2(b.dy - a.dy, b.dx - a.dx);
+    const columns = 6; // a lo ancho de la pista
+    const rows = 2;
+    final cell = roadWidth * unit / columns;
+    canvas.save();
+    canvas.translate(a.dx, a.dy);
+    canvas.rotate(angle);
+    for (var r = 0; r < rows; r++) {
+      for (var c = 0; c < columns; c++) {
+        canvas.drawRect(
+          Rect.fromLTWH(
+            (r - rows / 2) * cell,
+            (c - columns / 2) * cell,
+            cell,
+            cell,
+          ),
+          Paint()..color = (r + c).isEven ? Colors.white : Colors.black,
+        );
+      }
+    }
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_TrackPainter old) =>
-      old.progress != progress || old.outline != outline;
+  bool shouldRepaint(_RunPainter old) => old.progress != progress;
 }

@@ -18,6 +18,10 @@ class ModelView extends StatefulWidget {
     this.alt = 'Modelo 3D',
     this.interactive = true,
     this.cameraOrbit,
+    this.cameraTarget,
+    this.fieldOfView,
+    this.autoRotate = true,
+    this.overlay,
   });
 
   final String src;
@@ -29,6 +33,18 @@ class ModelView extends StatefulWidget {
 
   /// Posición de la cámara (`theta phi radio`); un radio mayor aleja el modelo.
   final String? cameraOrbit;
+
+  /// Punto al que mira la cámara (`x y z`, con unidades).
+  final String? cameraTarget;
+
+  /// Campo de visión vertical (por ejemplo `30deg`).
+  final String? fieldOfView;
+
+  /// Si el modelo gira solo. Con `false` y `interactive: false` la cámara queda fija.
+  final bool autoRotate;
+
+  /// Se dibuja encima del modelo, sin recibir toques, solo cuando el modelo carga.
+  final Widget? overlay;
 
   @override
   State<ModelView> createState() => _ModelViewState();
@@ -61,16 +77,29 @@ class _ModelViewState extends State<ModelView> {
           return const Center(child: CircularProgressIndicator());
         }
         if (snapshot.data != true) return widget.fallback;
-        return ModelViewer(
+        final viewer = ModelViewer(
           // Con otra `src` hay que recrear el WebView para que cargue el modelo.
           key: ValueKey(widget.src),
           src: widget.src,
           alt: widget.alt,
-          autoRotate: true,
+          autoRotate: widget.autoRotate,
           cameraControls: widget.interactive,
           cameraOrbit: widget.cameraOrbit,
+          cameraTarget: widget.cameraTarget,
+          fieldOfView: widget.fieldOfView,
           disableZoom: true,
+          disablePan: !widget.interactive,
+          disableTap: !widget.interactive,
+          interactionPrompt: InteractionPrompt.none,
           backgroundColor: const Color(0xFF14161A),
+        );
+        final overlay = widget.overlay;
+        if (overlay == null) return viewer;
+        return Stack(
+          children: [
+            viewer,
+            Positioned.fill(child: IgnorePointer(child: overlay)),
+          ],
         );
       },
     );
