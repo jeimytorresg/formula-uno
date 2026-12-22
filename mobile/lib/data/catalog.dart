@@ -12,9 +12,20 @@ class Driver {
 }
 
 class Track {
-  const Track(this.id, this.name, this.modelAsset);
+  const Track(
+    this.id,
+    this.name,
+    this.modelAsset, {
+    required this.phase,
+    required this.stretch,
+  });
   final String id;
   final String name;
+
+  /// Forma del trazado: los mismos parámetros que usa `tools/blender/make_assets.py`
+  /// para generar la maqueta 3D, así el mapa 2D coincide con ella.
+  final double phase;
+  final double stretch;
 
   /// Maqueta 3D (.glb) del circuito.
   final String modelAsset;
@@ -43,16 +54,22 @@ const List<Track> tracks = [
     'trk-costa',
     'Gran Premio de la Costa',
     'assets/models/track_costa.glb',
+    phase: 0.4,
+    stretch: 0.85,
   ),
   Track(
     'trk-montana',
     'Circuito de la Montaña',
     'assets/models/track_montana.glb',
+    phase: 1.7,
+    stretch: 0.9,
   ),
   Track(
     'trk-desierto',
     'Autódromo del Desierto',
     'assets/models/track_desierto.glb',
+    phase: 3.1,
+    stretch: 1.0,
   ),
 ];
 

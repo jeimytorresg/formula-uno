@@ -5,6 +5,7 @@ import '../domain/models.dart';
 import '../logic/app_controller.dart';
 import '../logic/format.dart';
 import '../logic/lap_simulator.dart';
+import 'track_run_view.dart';
 
 /// Construye el escenario 3D para el circuito y el piloto elegidos.
 typedef StageBuilder = Widget Function(
@@ -79,12 +80,27 @@ class _RacePageState extends State<RacePage> {
               onChanged: running ? null : (v) => controller.selectTrack(v!),
             ),
             const SizedBox(height: 12),
-            SizedBox(
-              height: 260,
-              child: widget.stageBuilder(
-                context,
-                controller.trackId,
-                controller.driverId,
+            // Al correr, la pista pasa a primer plano y el auto es un punto rojo.
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 350),
+              curve: Curves.easeInOut,
+              height: running ? 380 : 260,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                child: running
+                    ? TrackRunView(
+                        key: const Key('track-run'),
+                        track: trackById(controller.trackId),
+                        progress: _simulator.progress,
+                      )
+                    : KeyedSubtree(
+                        key: const Key('stage'),
+                        child: widget.stageBuilder(
+                          context,
+                          controller.trackId,
+                          controller.driverId,
+                        ),
+                      ),
               ),
             ),
             const SizedBox(height: 8),
