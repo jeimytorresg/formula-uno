@@ -99,33 +99,86 @@ stateDiagram-v2
     rejected --> [*]
 ```
 
-### Secuencia: una vuelta sin internet que se sincroniza después
+### Secuencia (Borde, Control, Entidad): guardar sin internet y sincronizar después
+
+Cada participante lleva su estereotipo. Reglas que respeta el diagrama: el usuario solo habla con
+bordes; los bordes solo llaman a controles; los controles llaman a otros controles, a entidades y al
+borde del sistema externo (`HttpRaceApi`); ninguna entidad inicia llamadas.
+
+| Estereotipo | App (Flutter) | Servidor (Rust) |
+|---|---|---|
+| **Borde** | `RacePage`, `LeaderboardPage`, `HttpRaceApi` | `handlers` (`sync_batch`, `leaderboard`) |
+| **Control** | `AppController`, `SyncService` | `RaceService` |
+| **Entidad** | `Lap` y clasificación, guardadas por `LocalDb` (SQLite) | `Lap`, guardada por `RaceRepository` (PostgreSQL) |
+
+**1. Guardar una vuelta sin conexión**
 
 ```mermaid
 sequenceDiagram
     actor U as Usuario
-    participant A as App
-    participant L as SQLite (celular)
-    participant S as API (Rust)
-    participant D as PostgreSQL
+    participant RP as «boundary»<br/>RacePage
+    participant AC as «control»<br/>AppController
+    participant LD as «entity»<br/>Lap en LocalDb (SQLite)
 
-    Note over U,L: Sin conexión
-    U->>A: Iniciar vuelta
-    A->>L: guarda la vuelta (id UUID, estado pending)
-    A->>U: la muestra ya en la clasificación como provisional
-    A-xS: Sincronizar falla: sin conexión
-    Note over L: la vuelta sigue pending, no se pierde
+    U->>RP: Iniciar vuelta
+    RP->>AC: recordLap(lapMs)
+    AC->>LD: insertLap (id UUID, estado pending)
+    AC->>LD: lee clasificación y vueltas (reload)
+    LD-->>AC: filas del servidor + vueltas locales
+    AC-->>RP: estado actualizado (la vuelta aparece como provisional)
+    RP-->>U: muestra la vuelta guardada
+```
 
-    Note over U,D: Vuelve la conexión
-    A->>S: POST /sync/batch (vueltas pending)
-    S->>S: valida cada vuelta (más de 40 s, piloto y circuito existen)
-    S->>D: INSERT ... ON CONFLICT (id) DO NOTHING
-    S-->>A: un resultado por vuelta: accepted, duplicate o rejected
-    A->>L: marca synced o rejected
-    A->>S: GET /leaderboard?updated_after=server_time
-    S-->>A: changed + entries + nuevo server_time
-    A->>L: guarda clasificación y server_time (una transacción)
-    A->>U: clasificación oficial
+**2. Sincronizar**
+
+```mermaid
+sequenceDiagram
+    actor U as Usuario
+    participant LP as «boundary»<br/>LeaderboardPage
+    participant AC as «control»<br/>AppController
+    participant SS as «control»<br/>SyncService
+    participant LD as «entity»<br/>Lap en LocalDb (SQLite)
+    participant HC as «boundary»<br/>HttpRaceApi (cliente)
+    participant H as «boundary»<br/>handlers (axum)
+    participant RS as «control»<br/>RaceService
+    participant E as «entity»<br/>Lap en PostgreSQL (RaceRepository)
+
+    U->>LP: pulsa Sincronizar
+    LP->>AC: sync()
+    AC->>SS: sync()
+    SS->>LD: pendingLaps(limit 500)
+    LD-->>SS: vueltas pending
+    SS->>HC: postBatch(vueltas)
+
+    alt sin conexión
+        HC--xSS: NetworkFailure
+        SS-->>AC: SyncException(offline)
+        AC-->>LP: mensaje de error, las vueltas siguen pending
+    else con conexión
+        HC->>H: POST /sync/batch
+        H->>RS: submit_batch(vueltas)
+        RS->>RS: valida cada vuelta (más de 40 s, piloto y circuito existen)
+        RS->>E: insert ON CONFLICT (id) DO NOTHING
+        E-->>RS: creada o duplicada
+        RS-->>H: un resultado por vuelta
+        H-->>HC: accepted, duplicate o rejected
+        HC-->>SS: BatchResult por vuelta
+        SS->>LD: applyBatchResults (synced o rejected)
+        SS->>HC: fetchLeaderboard(updated_after)
+        HC->>H: GET /leaderboard
+        H->>RS: leaderboard(track_id, updated_after)
+        RS->>E: lee vueltas del circuito
+        E-->>RS: vueltas
+        RS->>RS: rank (mejor vuelta, desempate, puntos)
+        RS-->>H: changed, entries, server_time
+        H-->>HC: respuesta JSON
+        HC-->>SS: LeaderboardResponse
+        SS->>LD: saveLeaderboard + server_time (una transacción)
+        SS-->>AC: SyncReport
+        AC->>LD: lee clasificación y pendientes (reload)
+        AC-->>LP: notifyListeners, pantalla actualizada
+    end
+    LP-->>U: muestra el resultado
 ```
 
 Si la conexión se corta justo después de enviar, la app no sabe si el servidor recibió el lote. Puede
