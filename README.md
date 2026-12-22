@@ -41,12 +41,43 @@ fUno/
 
 ## Arquitectura
 
+### Vista general
+
+```mermaid
+flowchart LR
+    subgraph Movil["Celular (Flutter)"]
+        UI["Pantallas<br/>Carrera y Clasificación"]
+        SQ[("SQLite local<br/>pending / synced / rejected")]
+        SY["Servicio de sincronización"]
+        UI -->|"guarda y lee siempre"| SQ
+        SY <-->|"lee pendientes, marca resultado"| SQ
+    end
+    subgraph Servidor["Servidor (Docker Compose)"]
+        API["API en Rust<br/>axum"]
+        PG[("PostgreSQL")]
+        API -->|"sqlx"| PG
+    end
+    SY <-->|"HTTP + JSON"| API
 ```
-                    presentation ──▶ business ◀── persistence
-                    (HTTP, JSON)     (reglas)     (PostgreSQL)
-                          ▲               ▲             ▲
-                          └───────── main.rs ───────────┘
+
+### Las 3 capas del backend
+
+```mermaid
+flowchart TB
+    M["main.rs<br/>único lugar que conecta las capas"]
+    P["presentation<br/>rutas HTTP, JSON, códigos de estado"]
+    B["business<br/>reglas + trait RaceRepository"]
+    D["persistence<br/>PgRaceRepository (sqlx)"]
+    DB[("PostgreSQL")]
+    M -.-> P
+    M -.-> D
+    P -->|"usa"| B
+    D -->|"implementa el trait"| B
+    D --> DB
 ```
+
+La flecha de `persistence` apunta hacia `business`: la lógica define lo que necesita y la base de
+datos se adapta a eso. Por eso las reglas se prueban con un repositorio en memoria, sin PostgreSQL.
 
 - **business** define el trait `RaceRepository` (lo que necesita) y las reglas: `lap_ms > 40000`
   (`MIN_LAP_MS`), idempotencia por `id`, existencia de piloto y circuito, mejor vuelta por piloto,
@@ -56,18 +87,49 @@ fUno/
   La inserción es `INSERT … ON CONFLICT (id) DO NOTHING`: dos envíos simultáneos no pueden duplicar.
 - **presentation** solo traduce HTTP ⇄ dominio y elige códigos de estado.
 
+### Ciclo de vida de una vuelta en el celular
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: la app la guarda al terminar (con o sin red)
+    pending --> synced: el servidor responde accepted o duplicate
+    pending --> rejected: el servidor responde rejected (con el motivo)
+    pending --> pending: sin conexión, se reintenta después
+    synced --> [*]
+    rejected --> [*]
 ```
- Móvil (offline-first)                                  Servidor
- ┌──────────┐  guarda al instante   ┌────────┐
- │ Simulador├──────────────────────▶│ SQLite │ pending
- └──────────┘                       └───┬────┘
-   Leaderboard ◀── lee SIEMPRE ─────────┤ (clasificación descargada + vueltas locales,
-                                        │  las pendientes se marcan "provisional")
-   [Sincronizar] ── POST /sync/batch ──────────────────────────▶ accepted/duplicate/rejected
-                 ◀─ resultados por vuelta ── synced / rejected(motivo)
-                 ── GET /leaderboard?updated_after=server_time ─▶ changed + entries + server_time
-                 └─ guarda filas + server_time en UNA transacción
+
+### Secuencia: una vuelta sin internet que se sincroniza después
+
+```mermaid
+sequenceDiagram
+    actor U as Usuario
+    participant A as App
+    participant L as SQLite (celular)
+    participant S as API (Rust)
+    participant D as PostgreSQL
+
+    Note over U,L: Sin conexión
+    U->>A: Iniciar vuelta
+    A->>L: guarda la vuelta (id UUID, estado pending)
+    A->>U: la muestra ya en la clasificación como provisional
+    A-xS: Sincronizar falla: sin conexión
+    Note over L: la vuelta sigue pending, no se pierde
+
+    Note over U,D: Vuelve la conexión
+    A->>S: POST /sync/batch (vueltas pending)
+    S->>S: valida cada vuelta (más de 40 s, piloto y circuito existen)
+    S->>D: INSERT ... ON CONFLICT (id) DO NOTHING
+    S-->>A: un resultado por vuelta: accepted, duplicate o rejected
+    A->>L: marca synced o rejected
+    A->>S: GET /leaderboard?updated_after=server_time
+    S-->>A: changed + entries + nuevo server_time
+    A->>L: guarda clasificación y server_time (una transacción)
+    A->>U: clasificación oficial
 ```
+
+Si la conexión se corta justo después de enviar, la app no sabe si el servidor recibió el lote. Puede
+reenviarlo sin riesgo: el `id` de cada vuelta es único, así que la segunda vez responde `duplicate`.
 
 ## Arrancar el backend
 
