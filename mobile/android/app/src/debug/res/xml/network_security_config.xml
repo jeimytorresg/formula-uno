@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Solo en builds debug (reemplaza al de main): permite HTTP sin cifrar para
+     hablar con el backend de desarrollo (10.0.2.2, IP de la LAN, etc.). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
